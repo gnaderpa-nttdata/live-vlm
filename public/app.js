@@ -3,7 +3,7 @@ const presets = [
     id: "security",
     name: "Segurança",
     prompt:
-      "Analise a cena em tempo real. Descreva pessoas, veículos, objetos relevantes, comportamentos incomuns, riscos imediatos e mudanças importantes desde a última observação. Seja objetivo."
+      "Analise a cena atual. Descreva pessoas, veículos, objetos relevantes, comportamentos incomuns e riscos imediatos visíveis. Seja objetivo."
   },
   {
     id: "industrial",
@@ -30,6 +30,13 @@ const presets = [
   }
 ];
 
+const legacyPromptMigrations = new Map([
+  [
+    "Analise a cena em tempo real. Descreva pessoas, veículos, objetos relevantes, comportamentos incomuns, riscos imediatos e mudanças importantes desde a última observação. Seja objetivo.",
+    presets[0].prompt
+  ]
+]);
+
 const state = {
   mode: "webcam",
   stream: null,
@@ -37,8 +44,7 @@ const state = {
   analysisTimer: null,
   analysisActive: false,
   analysisAbort: null,
-  inFlight: false,
-  lastAnswer: ""
+  inFlight: false
 };
 
 const $ = (id) => document.getElementById(id);
@@ -262,7 +268,7 @@ async function analyzeOnce() {
         protocol: els.protocol.value,
         preset: els.presetSelect.value,
         source: state.mode,
-        prompt: withContext(els.prompt.value.trim()),
+        prompt: els.prompt.value.trim(),
         imageDataUrl
       }),
       signal: state.analysisAbort.signal
@@ -276,7 +282,6 @@ async function analyzeOnce() {
       throw new Error(detail || `Falha ao analisar frame (${response.status}).`);
     }
 
-    state.lastAnswer = data.answer;
     const exportMeta = data.export?.key ? ` · jsonl ${data.export.key}` : "";
     const exportError = data.export?.error ? ` · export erro: ${data.export.error}` : "";
     addLog(data.answer, `${data.latencyMs}ms · ${data.endpoint || "endpoint"}${exportMeta}${exportError}`);
@@ -319,17 +324,12 @@ async function loadModelsFromEndpoint() {
   }
 }
 
-function withContext(prompt) {
-  if (!state.lastAnswer) return prompt;
-  const previous = state.lastAnswer.length > 1200 ? state.lastAnswer.slice(-1200) : state.lastAnswer;
-  return `${prompt}\n\nObservação anterior do modelo:\n${previous}\n\nAtualize a análise considerando o frame atual.`;
-}
-
 async function validateModelBeforeLoop() {
-  if (!["vllm", "ollama"].includes(els.protocol.value)) return;
+  if (!["azure", "vllm", "ollama"].includes(els.protocol.value)) return;
   const endpoint = els.endpoint.value.trim();
   const currentModel = els.model.value.trim();
-  if (!endpoint || !currentModel) throw new Error("Informe endpoint e modelo antes de iniciar a análise.");
+  if (!endpoint) throw new Error("Informe endpoint antes de iniciar a análise.");
+  if (currentModel) return;
 
   const response = await fetch("/api/models", {
     method: "POST",
@@ -342,11 +342,10 @@ async function validateModelBeforeLoop() {
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Não foi possível validar modelos no endpoint configurado.");
-  if (data.models.length && !data.models.includes(currentModel)) {
-    els.model.value = data.models[0];
-    persistSettings();
-    addLog(`Modelo ajustado para o id publicado pelo endpoint: ${data.models[0]}`, "modelo");
-  }
+  if (!data.models.length) throw new Error("Informe modelo manualmente. O endpoint não publicou modelos para seleção automática.");
+  els.model.value = data.models[0];
+  persistSettings();
+  addLog(`Modelo ajustado para o id publicado pelo endpoint: ${data.models[0]}`, "modelo");
 }
 
 function scheduleNextAnalysis() {
@@ -410,14 +409,15 @@ function restoreSettings() {
   els.interval.value = saved.interval || "2000";
   els.intervalLabel.textContent = `${(Number(els.interval.value) / 1000).toFixed(1)}s`;
   els.presetSelect.value = saved.preset || "security";
-  els.prompt.value = saved.prompt || presets[0].prompt;
+  const savedPrompt = saved.prompt || presets[0].prompt;
+  els.prompt.value = legacyPromptMigrations.get(savedPrompt) || savedPrompt;
 }
 
 function applyProtocolDefaults() {
   if (els.protocol.value === "ollama") {
     if (!els.endpoint.value.trim()) els.endpoint.value = "http://localhost:11434";
     if (!els.model.value.trim() || els.model.value === "llama-3.2-11b-vision") els.model.value = "llava:latest";
-  } else if (els.protocol.value === "vllm") {
+  } else if (["azure", "vllm"].includes(els.protocol.value)) {
     if (els.model.value.trim() === "llava:latest") els.model.value = "llama-3.2-11b-vision";
   }
   persistSettings();
